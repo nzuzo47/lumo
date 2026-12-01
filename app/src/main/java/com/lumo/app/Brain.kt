@@ -4,11 +4,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-class Brain {
-    private val history = ArrayList<Pair<String, String>>()
-    private val system = "You are Lumo, a friendly voice assistant running offline on the user's phone. " +
-        "Answer in one or two short spoken sentences. No lists, no markdown, no emojis."
+class Brain(private val mem: Memory) {
+
+    private fun system(): String {
+        val facts = mem.factsText()
+        return "You are Lumo, a warm, witty and natural voice assistant living on the user's phone, like a friendly personal butler. " +
+            "Address the user as \"" + mem.title + "\". You run fully offline. " +
+            "Talk like a real person: one to three short sentences, and often end with a brief friendly follow-up question to keep the conversation going. " +
+            "Never use lists, markdown or emojis. If you do not know something, say so briefly instead of guessing. " +
+            "You can open apps, control the phone, tell the time and remember things the user tells you. " +
+            "What you know about the user: " + (if (facts.isEmpty()) "nothing yet." else facts + ".")
+    }
 
     private fun sentenceEnd(s: StringBuilder): Int {
         for (i in 0 until s.length - 1) {
@@ -20,11 +30,12 @@ class Brain {
 
     fun ask(user: String, onSentence: (String) -> Unit, onText: (String) -> Unit): String {
         val msgs = JSONArray()
-        msgs.put(JSONObject().put("role", "system").put("content", system))
-        for ((r, c) in history.takeLast(6)) msgs.put(JSONObject().put("role", r).put("content", c))
-        msgs.put(JSONObject().put("role", "user").put("content", user))
+        msgs.put(JSONObject().put("role", "system").put("content", system()))
+        for ((r, c) in mem.history()) msgs.put(JSONObject().put("role", r).put("content", c))
+        val now = SimpleDateFormat("EEEE d MMMM yyyy, h:mm a", Locale.US).format(Date())
+        msgs.put(JSONObject().put("role", "user").put("content", user + "\n[It is now " + now + ".]"))
         val body = JSONObject().put("messages", msgs).put("stream", true)
-            .put("max_tokens", 120).put("temperature", 0.7)
+            .put("max_tokens", 110).put("temperature", 0.8)
 
         val c = URL("http://127.0.0.1:8080/v1/chat/completions").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
@@ -59,9 +70,7 @@ class Brain {
         c.disconnect()
         val rest = pend.toString().trim()
         if (rest.isNotEmpty()) onSentence(rest)
-        history.add(Pair("user", user))
-        history.add(Pair("assistant", full.toString()))
-        while (history.size > 12) history.removeAt(0)
+        mem.addTurn(user, full.toString())
         return full.toString()
     }
 }

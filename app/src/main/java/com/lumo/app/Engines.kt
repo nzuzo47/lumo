@@ -14,6 +14,20 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
     private val procs = ArrayList<Process>()
     private val tails = HashMap<String, MutableList<String>>()
 
+    /** Rejects the wrong file being picked in a slot. */
+    fun valid(f: File, llama: Boolean): Boolean {
+        if (!f.exists()) return false
+        val head = ByteArray(4)
+        val n = f.inputStream().use { it.read(head) }
+        if (n < 4) return false
+        val isGguf = String(head) == "GGUF"
+        return if (llama) {
+            isGguf && f.length() > 100L * 1024 * 1024
+        } else {
+            !isGguf && f.length() < 1000L * 1024 * 1024
+        }
+    }
+
     fun copy(uri: Uri, dest: File) {
         val tmp = File(dest.path + ".part")
         val input = ctx.contentResolver.openInputStream(uri) ?: throw Exception("cannot open file")

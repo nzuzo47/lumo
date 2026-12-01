@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.WindowManager
@@ -19,6 +21,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -27,13 +32,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var web: WebView
     private lateinit var eng: Engines
     private lateinit var hands: Hands
-    private val brain = Brain()
+    private lateinit var mem: Memory
+    private lateinit var brain: Brain
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val pending = AtomicInteger(0)
     @Volatile private var brainBusy = false
     @Volatile private var awakeUntil = 0L
-    private var ears: Ears? = null
+    @Volatile private var chatUntil = 0L
+    @Volatile private var openAccessAfter = false
+    @Volatile private var accessNoted = false
+    @Volatile private var ears: Ears? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var pageLoaded = false
@@ -47,6 +56,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         eng = Engines(this) { s -> log(s) }
         hands = Hands(this)
+        mem = Memory(this)
+        brain = Brain(mem)
         tts = TextToSpeech(this, this)
 
         val perms = ArrayList<String>()
@@ -88,6 +99,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         tryBegin()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (ears != null && !accessNoted && LumoAccess.inst != null) {
+            accessNoted = true
+            say("Phone control is on, ${mem.title}. Try saying, Lumo, go home.")
+        }
+    }
+
     private fun tryBegin() {
         if (!pageLoaded || !permsDone || began) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -111,6 +130,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     /* ---------- first run: pick the two model files ---------- */
     private fun step() {
+        if (eng.llamaModel.exists() && !eng.valid(eng.llamaModel, true)) eng.llamaModel.delete()
+        if (eng.whisperModel.exists() && !eng.valid(eng.whisperModel, false)) eng.whisperModel.delete()
         when {
             !eng.llamaModel.exists() -> pick(pickLlama, "Choose your Llama model file, the one ending in .gguf")
             !eng.whisperModel.exists() -> pick(pickWhisper, "Now choose your Whisper file, ggml-base.en.bin")
@@ -142,6 +163,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             } catch (e: Exception) {
                 log("copy failed: ${e.message}")
                 return@execute
+            }
+            if (!eng.valid(dest, requestCode == pickLlama)) {
+                dest.delete()
+                log("wrong file, pick again")
             }
             runOnUiThread { step() }
         }
@@ -176,13 +201,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             )
             ears = e
             e.start()
-            js("lumo.clear();lumo.setState('idle');lumo.caption('Say \"Lumo\" and ask me anything.')")
-            if (LumoAccess.inst == null) log("phone control: off")
-            say("Lumo is online.")
+            js("lumo.clear();lumo.setState('idle')")
+            greet()
         } catch (ex: Exception) {
             log("start failed: ${ex.message}")
         }
     }
+
+    private fun greet() {
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val part = if (h < 12) "morning" else if (h < 18) "afternoon" else "evening"
+        val time = SimpleDateFormat("h:mm a", Locale.US).format(Date())
+        val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+        val bat = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val tips = listOf(
+            "You can ask me to open an app, or say, let's chat, and I will keep talking with you.",
+            "Try telling me something about yourself, and I will remember it.",
+            "Ask me what I remember about you, or ask me for suggestions.",
+            "Say things like, open settings, scroll down, or flashlight on, to control your phone."
+        )
+        var tip = tips[((System.currentTimeMillis() / 86400000L) % tips.size).toInt()]
+        if (mem.factsText().isEmpty()) tip = "I do not know you yet. Tell me your name, or say, call me, and then a name."
+        val noAccess = LumoAccess.inst == null
+        openAccessAfter = noAccess
+        accessNoted = !noAccess
+        var text = "Good $part, ${mem.title}. Lumo is online. It is $time and your battery is at $bat percent. $tip"
+        if (noAccess) text += " Phone control is off, so I will open the settings. Find Lumo in the list and switch it on."
+        awakeUntil = System.currentTimeMillis() + 60000
+        say(text)
+    }
+
+    private fun helpText(): String =
+        "I can open apps, go home or back, scroll, change the volume, switch the flashlight, " +
+            "tell the time, date and battery, remember things about you, and chat. " +
+            "Try saying, open YouTube, or, let's chat."
 
     /* ---------- one conversation turn ---------- */
     private fun clean(t: String): String {
@@ -202,17 +254,44 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (text.isEmpty()) { resume(); return }
         val now = System.currentTimeMillis()
         val wake = Regex("\\b(lumo|lumu|luma|limo|loomo|lemo|lumos)\\b", RegexOption.IGNORE_CASE)
-        if (!wake.containsMatchIn(text) && now > awakeUntil) {
+        if (!wake.containsMatchIn(text) && now > awakeUntil && now > chatUntil) {
             log("(ignored) $text"); resume(); return
         }
         val cmd = wake.replace(text, " ").replace(Regex("\\s+"), " ").trim(',', '.', '!', '?', ' ')
-        awakeUntil = now + 25000
-        if (cmd.isEmpty()) { say("Yes?"); return }
+        awakeUntil = now + 60000
+        if (chatUntil > now) chatUntil = now + 10 * 60000L
+        if (cmd.isEmpty()) { say("Yes, ${mem.title}?"); return }
         log("you: $cmd")
-        val low = cmd.lowercase(Locale.US)
-        if (low in setOf("stop", "be quiet", "quiet", "cancel", "shut up")) {
-            tts?.stop(); pending.set(0); finishTurn(); return
+        val low = cmd.lowercase(Locale.US).replace('\u2019', '\'').trim('.', '!', '?', ' ')
+
+        when {
+            low in setOf("stop", "be quiet", "quiet", "cancel", "shut up") -> {
+                tts?.stop(); pending.set(0); finishTurn(); return
+            }
+            low.contains("let's chat") || low.contains("lets chat") || low.contains("chat mode") || low.contains("talk to me") -> {
+                chatUntil = now + 10 * 60000L
+                say("Happy to chat, ${mem.title}. What is on your mind?"); return
+            }
+            low.contains("stop chatting") || low == "goodbye" || low == "good night" || low.contains("that's all") -> {
+                chatUntil = 0L; awakeUntil = 0L
+                say("Alright, ${mem.title}. Say my name whenever you need me."); return
+            }
+            low.contains("what do you remember") || low.contains("know about me") -> {
+                say(mem.recall()); return
+            }
+            low.contains("forget everything") -> {
+                mem.clear(); say("Done. My memory is clear."); return
+            }
+            low.contains("forget that") -> {
+                mem.forgetLast(); say("Okay, I have forgotten the last thing."); return
+            }
+            low.contains("what can you do") || low == "help" || low.contains("suggest") -> {
+                say(helpText()); return
+            }
         }
+
+        val learned = mem.learn(cmd)
+        if (learned != null) { say(learned); return }
         val local = hands.handle(cmd)
         if (local != null) { say(local); return }
 
@@ -239,6 +318,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) { log("no voice engine"); return }
         tts?.language = Locale.US
+        tts?.setPitch(0.9f)
+        tts?.setSpeechRate(0.95f)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { chunkDone() }
@@ -270,6 +351,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pending.set(0)
         js("lumo.clear();lumo.setState('idle')")
         main.postDelayed({ ears?.paused = false }, 500)
+        if (openAccessAfter) {
+            openAccessAfter = false
+            runOnUiThread {
+                try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (e: Exception) { }
+            }
+        }
     }
 
     private fun resume() {
@@ -280,7 +367,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     inner class Bridge {
         @JavascriptInterface
         fun listen() {
-            awakeUntil = System.currentTimeMillis() + 25000
+            awakeUntil = System.currentTimeMillis() + 60000
             js("lumo.setState('listening');lumo.caption('Listening...')")
         }
     }
