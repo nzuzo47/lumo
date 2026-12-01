@@ -18,7 +18,7 @@ body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:"Bah
 .panel b{color:var(--ink);font-weight:500}
 #time{font-size:26px;letter-spacing:.04em;display:block;line-height:1.1}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
-#hc{display:block;width:100%;height:auto;margin-bottom:4px}
+#camw{position:relative;margin-bottom:4px;pointer-events:auto}#cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:none}#hc{position:relative;display:block;width:100%;height:auto}
 #g{color:var(--hi);font-size:13px}
 #leg{font-size:10.5px;margin-top:3px}
 #log{font-size:11.5px;min-height:5.2em}
@@ -38,12 +38,12 @@ body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:"Bah
   </div>
   <div id="bottom">
     <div id="panels">
-      <div class="panel"><canvas id="hc" width="240" height="150"></canvas><div id="g">Hand: none</div>
+      <div class="panel"><div id="camw"><video id="cam" autoplay playsinline muted></video><canvas id="hc" width="240" height="150"></canvas></div><div id="g">Camera off · tap to start</div>
         <div id="leg">Open palm stop · Fist mute · Swipe next/back · Point cursor · Thumbs up confirm</div></div>
       <div class="panel"><div class="h">Commands</div><div id="log" class="mono"></div></div>
     </div>
     <div id="status">Standing by</div>
-    <div id="cap">Tap the screen to run a demo.</div>
+    <div id="cap">Tap the screen to talk to Lumo.</div>
   </div>
 </div>
 <script>
@@ -157,7 +157,7 @@ function frame(ts){
   ctx.globalCompositeOperation='source-over';
 
   drawHand(t,c);
-  if(gT&&performance.now()-gT>1600){gT=0;gEl.textContent='Hand: none'}
+  if(gT&&performance.now()-gT>1600){gT=0;gEl.textContent=idleText()}
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -179,16 +179,30 @@ function tick(){var d=new Date();document.getElementById('time').textContent=pad
 tick();setInterval(tick,5000);
 try{navigator.getBattery().then(function(b){function u(){document.getElementById('bat').textContent=Math.round(b.level*100)+'%'}u();b.addEventListener('levelchange',u)})}catch(e){}
 
+/* live camera */
+var cam=document.getElementById('cam'),camOn=false,stream=null;
+function idleText(){return camOn?'Hand: none':'Camera off \u00b7 tap to start'}
+function toggleCam(){
+  if(camOn){stream.getTracks().forEach(function(t){t.stop()});cam.style.display='none';camOn=false;gEl.textContent=idleText();log('camera off');return}
+  try{
+    navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:320,height:240},audio:false}).then(function(s){
+      stream=s;cam.srcObject=s;cam.style.display='block';camOn=true;gEl.textContent=idleText();log('camera on')
+    }).catch(function(){log('camera blocked')});
+  }catch(e){log('camera unavailable')}
+}
+document.getElementById('camw').addEventListener('click',function(e){e.stopPropagation();toggleCam()});
+
 /* demo on tap */
 var order=['idle','listening','thinking','speaking'],ix=0;
 document.body.addEventListener('click',function(){
+  if(window.Android&&window.Android.listen){window.Android.listen();return}
   clearInterval(typer);clearTimeout(back);ix=(ix+1)%4;var s=order[ix];
   if(s==='speaking'){ix=-1;say('Opening YouTube for you.');log('open youtube');gesture('Open palm')}
   else{setState(s);cap.textContent=s==='idle'?'Tap the screen to run a demo.':s==='listening'?'':'\u2026';
     if(s==='listening')log('mic open');if(s==='thinking')log('parsing command')}
 });
 
-window.lumo={setState:setState,say:say,log:log,gesture:gesture,
+window.lumo={setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
   hand:function(lm){handLM=lm;handT=performance.now()},level:function(v){ext=v},clear:function(){ext=null}};
 })();
 </script>
