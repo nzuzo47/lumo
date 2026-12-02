@@ -11,7 +11,7 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
     private val lib = ctx.applicationInfo.nativeLibraryDir
     val llamaModel = File(ctx.filesDir, "llama.gguf")
     val whisperModel = File(ctx.filesDir, "whisper.bin")
-    private val procs = ArrayList<Process>()
+    private val named = HashMap<String, Process>()
     private val tails = HashMap<String, MutableList<String>>()
 
     /** Rejects the wrong file being picked in a slot. */
@@ -48,15 +48,34 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
                 }
             }
         }
+        dest.delete()
         tmp.renameTo(dest)
     }
 
+    /** Kills an engine left running by an earlier session, using its saved process id. */
+    fun killStale(name: String) {
+        val f = File(ctx.filesDir, "$name.pid")
+        try {
+            val pid = f.readText().trim().toInt()
+            if (pid != android.os.Process.myPid()) {
+                val cmd = File("/proc/$pid/cmdline").readText()
+                if (cmd.contains("_server.so")) android.os.Process.killProcess(pid)
+            }
+        } catch (e: Exception) {
+        }
+        f.delete()
+    }
+
     fun start(name: String, exe: String, vararg args: String) {
-        val cmd = ArrayList<String>()
-        cmd.add("$lib/$exe")
-        cmd.addAll(args)
-        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        procs.add(p)
+        killStale(name)
+        named.remove(name)?.destroy()
+        Thread.sleep(400)
+        val pidFile = File(ctx.filesDir, "$name.pid")
+        val sb = StringBuilder()
+        sb.append("echo \$\$ > '").append(pidFile.path).append("'; exec '").append(lib).append("/").append(exe).append("'")
+        for (a in args) sb.append(" '").append(a).append("'")
+        val p = ProcessBuilder("/system/bin/sh", "-c", sb.toString()).redirectErrorStream(true).start()
+        named[name] = p
         val tail = Collections.synchronizedList(ArrayList<String>())
         tails[name] = tail
         Thread {
@@ -68,6 +87,11 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
             } catch (e: Exception) {
             }
         }.start()
+    }
+
+    fun stop(name: String) {
+        killStale(name)
+        named.remove(name)?.destroy()
     }
 
     fun tail(name: String): String {
@@ -96,6 +120,7 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
     }
 
     fun stopAll() {
-        for (p in procs) p.destroy()
+        stop("llama")
+        stop("whisper")
     }
 }

@@ -24,6 +24,7 @@ body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:"Bah
 #log{font-size:11.5px;min-height:5.2em}
 #log div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #log div:last-child{color:var(--ink)}
+#swap{pointer-events:auto;margin-top:5px;background:none;border:1px solid var(--hi);color:var(--hi);border-radius:14px;padding:3px 12px;font-size:12px;font-family:inherit}
 .h{color:var(--hi);margin-bottom:2px;font-size:13px}
 #status{text-align:center;margin-top:12px;font-size:14px;letter-spacing:.06em;color:var(--hi)}
 #cap{text-align:center;font-size:18px;line-height:1.45;font-weight:300;min-height:2.9em;max-width:32ch;margin:6px auto 4px;color:var(--ink)}
@@ -34,7 +35,7 @@ body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:"Bah
 <div id="ui">
   <div id="top">
     <div class="panel"><b id="time" class="mono">--:--</b><span id="date">Lumo online</span></div>
-    <div class="panel">Battery <b id="bat">n/a</b><br>Brain <b>Llama 3.2 3B</b><br>Network <b>Offline</b></div>
+    <div class="panel">Battery <b id="bat">n/a</b><br>Brain <b id="brainname">loading</b><br>Network <b>Offline</b><br><button id="swap">Change brain</button></div>
   </div>
   <div id="bottom">
     <div id="panels">
@@ -219,6 +220,8 @@ setInterval(function(){
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&camWanted)restartCam()});
 document.getElementById('camw').addEventListener('click',function(e){e.stopPropagation();toggleCam()});
 
+document.getElementById('swap').addEventListener('click',function(e){e.stopPropagation();if(window.Android&&window.Android.changeBrain)window.Android.changeBrain();else log('change brain works in the app')});
+
 /* demo on tap */
 var order=['idle','listening','thinking','speaking'],ix=0;
 document.body.addEventListener('click',function(){
@@ -229,7 +232,7 @@ document.body.addEventListener('click',function(){
     if(s==='listening')log('mic open');if(s==='thinking')log('parsing command')}
 });
 
-window.lumo={cam:function(on){if(on&&!camWanted)startCam();else if(!on&&camWanted)stopCam()},restartCam:function(){if(camWanted)restartCam();else startCam()},setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
+window.lumo={brain:function(n){document.getElementById('brainname').textContent=n},cam:function(on){if(on&&!camWanted)startCam();else if(!on&&camWanted)stopCam()},restartCam:function(){if(camWanted)restartCam();else startCam()},setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
   hand:function(lm){handLM=lm;handT=performance.now()},level:function(v){ext=v},clear:function(){ext=null}};
 })();
 </script>

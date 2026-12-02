@@ -4,11 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -21,6 +23,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -47,11 +50,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Volatile private var ears: Ears? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("lumo", MODE_PRIVATE) }
     private var pageLoaded = false
     private var permsDone = false
     private var began = false
     private val pickLlama = 11
     private val pickWhisper = 12
+    private val pickSwap = 13
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -131,6 +136,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (part in s.chunked(34).take(4)) js("lumo.log(${q(part)})")
     }
 
+    private fun nameOf(uri: Uri): String {
+        var n = "Brain"
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (i >= 0) n = c.getString(i)
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return n.removeSuffix(".gguf").replace(Regex("-?Q[0-9]_[A-Z0-9_]+$", RegexOption.IGNORE_CASE), "").take(24)
+    }
+
+    private fun brainName(): String = prefs.getString("brain", null) ?: "Current brain"
+
     /* ---------- first run: pick the two model files ---------- */
     private fun step() {
         if (eng.llamaModel.exists() && !eng.valid(eng.llamaModel, true)) eng.llamaModel.delete()
@@ -152,8 +173,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != pickLlama && requestCode != pickWhisper) return
         val uri = data?.data
+        if (requestCode == pickSwap) {
+            if (resultCode == RESULT_OK && uri != null) worker.execute { swapBrain(uri) } else resume()
+            return
+        }
+        if (requestCode != pickLlama && requestCode != pickWhisper) return
         if (resultCode != RESULT_OK || uri == null) {
             js("lumo.caption('No file chosen. Close and reopen Lumo to try again.')")
             return
@@ -170,33 +195,38 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (!eng.valid(dest, requestCode == pickLlama)) {
                 dest.delete()
                 log("wrong file, pick again")
+            } else if (requestCode == pickLlama) {
+                prefs.edit().putString("brain", nameOf(uri)).apply()
             }
             runOnUiThread { step() }
         }
     }
 
     /* ---------- start brain and ears ---------- */
+    private fun startBrain(): Boolean {
+        log("starting brain")
+        eng.start("llama", "libllama_server.so", "-m", eng.llamaModel.path,
+            "--host", "127.0.0.1", "--port", "8080", "-c", "1024", "-t", "4")
+        if (!eng.waitReady("http://127.0.0.1:8080/health", 300000)) {
+            log("brain failed: " + eng.tail("llama"))
+            return false
+        }
+        log("brain ready")
+        return true
+    }
+
     private fun boot() {
         try {
             js("lumo.setState('thinking');lumo.caption('Starting Lumo...')")
-            if (!eng.up("http://127.0.0.1:8081/")) {
-                log("starting ears")
-                eng.start("whisper", "libwhisper_server.so", "-m", eng.whisperModel.path,
-                    "--host", "127.0.0.1", "--port", "8081", "-t", "4")
-            }
-            if (!eng.up("http://127.0.0.1:8080/health")) {
-                log("starting brain")
-                eng.start("llama", "libllama_server.so", "-m", eng.llamaModel.path,
-                    "--host", "127.0.0.1", "--port", "8080", "-c", "1024", "-t", "4")
-            }
+            log("starting ears")
+            eng.start("whisper", "libwhisper_server.so", "-m", eng.whisperModel.path,
+                "--host", "127.0.0.1", "--port", "8081", "-t", "4")
             if (!eng.waitReady("http://127.0.0.1:8081/", 90000)) {
                 log("ears failed: " + eng.tail("whisper")); return
             }
             log("ears ready")
-            if (!eng.waitReady("http://127.0.0.1:8080/health", 300000)) {
-                log("brain failed: " + eng.tail("llama")); return
-            }
-            log("brain ready")
+            if (!startBrain()) return
+            js("lumo.brain(${q(brainName())})")
             val e = Ears(
                 { on -> if (on) js("lumo.setState('listening')") else js("lumo.clear();lumo.setState('thinking')") },
                 { v -> js("lumo.level($v)") },
@@ -208,6 +238,44 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             greet()
         } catch (ex: Exception) {
             log("start failed: ${ex.message}")
+        }
+    }
+
+    /* ---------- change brain: copy, verify, swap, and roll back if it fails ---------- */
+    private fun swapBrain(uri: Uri) {
+        ears?.paused = true
+        js("lumo.setState('thinking');lumo.caption('Loading your new brain. Please wait...')")
+        val fresh = File(filesDir, "llama.new")
+        val old = File(filesDir, "llama.old")
+        try {
+            eng.copy(uri, fresh)
+        } catch (e: Exception) {
+            fresh.delete()
+            log("copy failed: ${e.message}")
+            resume(); return
+        }
+        if (!eng.valid(fresh, true)) {
+            fresh.delete()
+            js("lumo.caption('That is not a brain file. Pick a .gguf file.')")
+            log("not a .gguf file")
+            resume(); return
+        }
+        eng.stop("llama")
+        old.delete()
+        eng.llamaModel.renameTo(old)
+        fresh.renameTo(eng.llamaModel)
+        val newName = nameOf(uri)
+        if (startBrain()) {
+            old.delete()
+            prefs.edit().putString("brain", newName).apply()
+            js("lumo.brain(${q(newName)})")
+            say("My new brain is ready, ${mem.title}.")
+        } else {
+            eng.stop("llama")
+            eng.llamaModel.delete()
+            old.renameTo(eng.llamaModel)
+            if (startBrain()) say("The new brain would not load, so I went back to the old one.")
+            else { log("old brain failed too"); resume() }
         }
     }
 
@@ -425,6 +493,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         fun listen() {
             awakeUntil = System.currentTimeMillis() + 60000
             js("lumo.setState('listening');lumo.caption('Listening...')")
+        }
+
+        @JavascriptInterface
+        fun changeBrain() {
+            runOnUiThread {
+                if (ears == null) log("wait until Lumo is online")
+                else pick(pickSwap, "Choose the new brain file, a .gguf file")
+            }
         }
     }
 
