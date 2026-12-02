@@ -35,7 +35,7 @@ class Brain(private val mem: Memory) {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, h:mm a", Locale.US).format(Date())
         msgs.put(JSONObject().put("role", "user").put("content", user + "\n[It is now " + now + ".]"))
         val body = JSONObject().put("messages", msgs).put("stream", true)
-            .put("max_tokens", 110).put("temperature", 0.8)
+            .put("max_tokens", 90).put("temperature", 0.8)
 
         val c = URL("http://127.0.0.1:8080/v1/chat/completions").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
@@ -53,9 +53,10 @@ class Brain(private val mem: Memory) {
             if (!line.startsWith("data:")) continue
             val d = line.substring(5).trim()
             if (d == "[DONE]") break
-            val tok = JSONObject(d).optJSONArray("choices")?.optJSONObject(0)
-                ?.optJSONObject("delta")?.optString("content", "") ?: ""
-            if (tok.isEmpty()) continue
+            val delta = JSONObject(d).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+            if (delta.isNull("content")) continue
+            val tok = delta.optString("content", "")
+            if (tok.isEmpty() || tok == "null") continue
             full.append(tok)
             pend.append(tok)
             onText(full.toString())

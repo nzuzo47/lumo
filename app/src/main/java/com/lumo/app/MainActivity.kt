@@ -34,6 +34,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var hands: Hands
     private lateinit var mem: Memory
     private lateinit var brain: Brain
+    private lateinit var skills: Skills
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val pending = AtomicInteger(0)
@@ -42,6 +43,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Volatile private var chatUntil = 0L
     @Volatile private var openAccessAfter = false
     @Volatile private var accessNoted = false
+    @Volatile private var lastSaid = ""
     @Volatile private var ears: Ears? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -58,6 +60,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         hands = Hands(this)
         mem = Memory(this)
         brain = Brain(mem)
+        skills = Skills(this, mem)
         tts = TextToSpeech(this, this)
 
         val perms = ArrayList<String>()
@@ -215,10 +218,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
         val bat = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val tips = listOf(
-            "You can ask me to open an app, or say, let's chat, and I will keep talking with you.",
-            "Try telling me something about yourself, and I will remember it.",
-            "Ask me what I remember about you, or ask me for suggestions.",
-            "Say things like, open settings, scroll down, or flashlight on, to control your phone."
+            "Try asking me for a joke or a fun fact.",
+            "Say, take a note, and then what you want me to keep.",
+            "Say, brief me, for your time, battery and notes.",
+            "Ask me to set a timer, or say, remind me in ten minutes to stretch.",
+            "Say, let's chat, and I will keep talking with you.",
+            "Ask me a maths question, like, what is twelve times eight."
         )
         var tip = tips[((System.currentTimeMillis() / 86400000L) % tips.size).toInt()]
         if (mem.factsText().isEmpty()) tip = "I do not know you yet. Tell me your name, or say, call me, and then a name."
@@ -233,8 +238,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun helpText(): String =
         "I can open apps, go home or back, scroll, change the volume, switch the flashlight, " +
-            "tell the time, date and battery, remember things about you, and chat. " +
-            "Try saying, open YouTube, or, let's chat."
+            "tell the time, date and battery, set timers and alarms, take notes, do maths, tell jokes, " +
+            "remember things about you, and chat. Try saying, tell me a joke, or, let's chat."
+
+    private fun setVoice(r: Float, p: Float) {
+        mem.setVoice(r, p)
+        tts?.setSpeechRate(mem.rate)
+        tts?.setPitch(mem.pitch)
+    }
 
     /* ---------- one conversation turn ---------- */
     private fun clean(t: String): String {
@@ -246,7 +257,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun process(pcm: ByteArray) {
         val raw = try {
-            Ears.transcribe(pcm)
+            Asr.transcribe(pcm)
         } catch (ex: Exception) {
             log("ears error: ${ex.message}"); resume(); return
         }
@@ -276,6 +287,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 chatUntil = 0L; awakeUntil = 0L
                 say("Alright, ${mem.title}. Say my name whenever you need me."); return
             }
+            low.contains("repeat that") || low.contains("say that again") || low == "repeat" -> {
+                say(if (lastSaid.isEmpty()) "I have not said anything yet." else lastSaid); return
+            }
             low.contains("what do you remember") || low.contains("know about me") -> {
                 say(mem.recall()); return
             }
@@ -288,17 +302,57 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             low.contains("what can you do") || low == "help" || low.contains("suggest") -> {
                 say(helpText()); return
             }
+            (low.contains("slower") && (low.contains("speak") || low.contains("talk"))) -> {
+                setVoice(mem.rate - 0.1f, mem.pitch); say("Is this better?"); return
+            }
+            (low.contains("faster") && (low.contains("speak") || low.contains("talk"))) -> {
+                setVoice(mem.rate + 0.1f, mem.pitch); say("Is this better?"); return
+            }
+            low.contains("deeper") || low.contains("lower voice") -> {
+                setVoice(mem.rate, mem.pitch - 0.1f); say("Is this better?"); return
+            }
+            low.contains("higher voice") -> {
+                setVoice(mem.rate, mem.pitch + 0.1f); say("Is this better?"); return
+            }
+            low.contains("normal voice") -> {
+                setVoice(0.95f, 0.9f); say("Back to my normal voice."); return
+            }
+            low.contains("camera") && (low.contains("restart") || low.contains("refresh")) -> {
+                js("lumo.restartCam()"); say("Restarting the camera."); return
+            }
+            low.contains("camera") && (low.contains("turn on") || low.contains("switch on") || low.contains("start")) -> {
+                js("lumo.cam(true)"); say("Camera on."); return
+            }
+            low.contains("camera") && (low.contains("turn off") || low.contains("switch off") || low.contains("stop")) -> {
+                js("lumo.cam(false)"); say("Camera off."); return
+            }
+        }
+
+        val rm = Regex("^remind me (?:in|after) (\\d+) (second|minute|hour)s? (?:to|that|about) (.+)$").find(low)
+        if (rm != null) {
+            val n = rm.groupValues[1].toLongOrNull() ?: 1L
+            val ms = when (rm.groupValues[2]) {
+                "second" -> n * 1000L
+                "minute" -> n * 60000L
+                else -> n * 3600000L
+            }
+            val what = rm.groupValues[3]
+            main.postDelayed({ say("Reminder, ${mem.title}. $what") }, ms)
+            say("Okay, I will remind you in $n ${rm.groupValues[2]}" + (if (n == 1L) "." else "s."))
+            return
         }
 
         val learned = mem.learn(cmd)
         if (learned != null) { say(learned); return }
+        val skill = skills.handle(cmd)
+        if (skill != null) { say(skill); return }
         val local = hands.handle(cmd)
         if (local != null) { say(local); return }
 
         brainBusy = true
         js("lumo.setState('thinking')")
         var started = false
-        try {
+        val reply = try {
             brain.ask(cmd,
                 { s ->
                     if (!started) { started = true; js("lumo.setState('speaking')") }
@@ -310,6 +364,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             say("My brain is not responding.")
             return
         }
+        lastSaid = reply
         brainBusy = false
         if (pending.get() <= 0) finishTurn()
     }
@@ -318,8 +373,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) { log("no voice engine"); return }
         tts?.language = Locale.US
-        tts?.setPitch(0.9f)
-        tts?.setSpeechRate(0.95f)
+        tts?.setPitch(mem.pitch)
+        tts?.setSpeechRate(mem.rate)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { chunkDone() }
@@ -343,6 +398,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun say(text: String) {
+        lastSaid = text
         js("lumo.setState('speaking');lumo.caption(${q(text)})")
         speak(text)
     }

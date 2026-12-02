@@ -89,7 +89,7 @@ class Ears(
                 cur.write(chunk)
                 frames++
                 if (rms > thr * 0.7) quiet = 0 else quiet++
-                if (quiet > 28 || frames > 470) {
+                if (quiet > 36 || frames > 470) {
                     speaking = false
                     loud = 0
                     val voiced = frames - quiet

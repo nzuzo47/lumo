@@ -9,7 +9,12 @@ class Memory(ctx: Context) {
     private val file = File(ctx.filesDir, "memory.json")
     private val facts = ArrayList<String>()
     private val hist = ArrayList<Pair<String, String>>()
+    private val notes = ArrayList<String>()
     var title = "sir"
+        private set
+    var rate = 0.95f
+        private set
+    var pitch = 0.9f
         private set
 
     init { load() }
@@ -19,8 +24,12 @@ class Memory(ctx: Context) {
             if (!file.exists()) return
             val o = JSONObject(file.readText())
             title = o.optString("title", "sir")
+            rate = o.optDouble("rate", 0.95).toFloat()
+            pitch = o.optDouble("pitch", 0.9).toFloat()
             val f = o.optJSONArray("facts")
             if (f != null) for (i in 0 until f.length()) facts.add(f.getString(i))
+            val n = o.optJSONArray("notes")
+            if (n != null) for (i in 0 until n.length()) notes.add(n.getString(i))
             val h = o.optJSONArray("history")
             if (h != null) for (i in 0 until h.length()) {
                 val e = h.getJSONArray(i)
@@ -35,7 +44,10 @@ class Memory(ctx: Context) {
         try {
             val o = JSONObject()
             o.put("title", title)
+            o.put("rate", rate.toDouble())
+            o.put("pitch", pitch.toDouble())
             o.put("facts", JSONArray(facts))
+            o.put("notes", JSONArray(notes))
             val h = JSONArray()
             for ((r, c) in hist) h.put(JSONArray().put(r).put(c))
             o.put("history", h)
@@ -51,7 +63,13 @@ class Memory(ctx: Context) {
         save()
     }
 
-    fun history(): List<Pair<String, String>> = hist.takeLast(6)
+    fun setVoice(r: Float, p: Float) {
+        rate = r.coerceIn(0.6f, 1.5f)
+        pitch = p.coerceIn(0.5f, 1.5f)
+        save()
+    }
+
+    fun history(): List<Pair<String, String>> = hist.takeLast(4)
 
     fun addTurn(user: String, bot: String) {
         hist.add(Pair("user", user))
@@ -62,6 +80,8 @@ class Memory(ctx: Context) {
 
     fun factsText(): String = facts.takeLast(10).joinToString("; ")
 
+    fun factCount(): Int = facts.size
+
     fun clear() {
         facts.clear()
         hist.clear()
@@ -71,6 +91,26 @@ class Memory(ctx: Context) {
     fun forgetLast() {
         if (facts.isNotEmpty()) facts.removeAt(facts.size - 1)
         save()
+    }
+
+    fun addNote(n: String) {
+        notes.add(n)
+        while (notes.size > 50) notes.removeAt(0)
+        save()
+    }
+
+    fun noteCount(): Int = notes.size
+
+    fun clearNotes() {
+        notes.clear()
+        save()
+    }
+
+    fun notesText(): String {
+        if (notes.isEmpty()) return "You have no notes."
+        val last = notes.takeLast(5)
+        return "You have " + notes.size + " notes. " +
+            last.mapIndexed { i, n -> "Number " + (i + 1) + ". " + n + "." }.joinToString(" ")
     }
 
     private fun spoken(f: String): String = f

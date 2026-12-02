@@ -70,6 +70,7 @@ function setState(s){if(!STATES[s])return;cur=s;tgt=STATES[s];st.textContent=tgt
 /* hand tracking panel */
 var CONN=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 var handLM=null,handT=0,gT=0;
+var PT=[];
 function drawHand(t,cstr){
   var w=hc.width,h=hc.height;hx.clearRect(0,0,w,h);
   hx.strokeStyle='rgba('+cstr+',.22)';hx.lineWidth=1;
@@ -82,6 +83,16 @@ function drawHand(t,cstr){
   }else{
     var x=(Math.sin(t*1.3)*.5+.5)*w;
     hx.strokeStyle='rgba('+cstr+',.5)';hx.beginPath();hx.moveTo(x,0);hx.lineTo(x,h);hx.stroke();
+  }
+  if(!PT.length){for(var k=0;k<26;k++)PT.push({x:Math.random(),y:Math.random(),v:.02+Math.random()*.05,s:.8+Math.random()*1.6,p:Math.random()*6})}
+  hx.fillStyle='rgba('+cstr+',.55)';
+  PT.forEach(function(p){p.y-=p.v/60;if(p.y<0){p.y=1;p.x=Math.random()}
+    hx.beginPath();hx.arc((p.x+Math.sin(t+p.p)*.02)*w,p.y*h,p.s,0,TAU);hx.fill()});
+  if(camWanted){
+    var stale=performance.now()-lastAt>4000;
+    hx.fillStyle=stale?'rgb(255,120,90)':'rgb('+cstr+')';
+    hx.beginPath();hx.arc(14,16,stale?4:3+Math.sin(t*4),0,TAU);hx.fill();
+    hx.font='bold 14px sans-serif';hx.fillText(stale?'NO SIGNAL':'LIVE',24,21);
   }
 }
 
@@ -179,17 +190,33 @@ function tick(){var d=new Date();document.getElementById('time').textContent=pad
 tick();setInterval(tick,5000);
 try{navigator.getBattery().then(function(b){function u(){document.getElementById('bat').textContent=Math.round(b.level*100)+'%'}u();b.addEventListener('levelchange',u)})}catch(e){}
 
-/* live camera */
-var cam=document.getElementById('cam'),camOn=false,stream=null;
+/* live camera (self-healing) */
+var cam=document.getElementById('cam'),camOn=false,stream=null,camWanted=false,lastT=-1,lastAt=0,camStart=0,restarting=false;
 function idleText(){return camOn?'Hand: none':'Camera off \u00b7 tap to start'}
-function toggleCam(){
-  if(camOn){stream.getTracks().forEach(function(t){t.stop()});cam.style.display='none';camOn=false;gEl.textContent=idleText();log('camera off');return}
+function stopStream(){try{if(stream)stream.getTracks().forEach(function(t){t.onended=null;t.stop()})}catch(e){}stream=null;cam.srcObject=null}
+function startCam(){
+  camWanted=true;
   try{
     navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:320,height:240},audio:false}).then(function(s){
-      stream=s;cam.srcObject=s;cam.style.display='block';camOn=true;gEl.textContent=idleText();log('camera on')
-    }).catch(function(){log('camera blocked')});
-  }catch(e){log('camera unavailable')}
+      stopStream();stream=s;cam.srcObject=s;cam.style.display='block';camOn=true;restarting=false;
+      lastT=-1;lastAt=performance.now();camStart=performance.now();gEl.textContent=idleText();
+      var p=cam.play();if(p&&p.catch)p.catch(function(){});
+      s.getVideoTracks().forEach(function(t){t.onended=function(){log('camera lost');restartCam()}});
+      log('camera on');
+    }).catch(function(){restarting=false;log('camera blocked')});
+  }catch(e){restarting=false;log('camera unavailable')}
 }
+function stopCam(){camWanted=false;stopStream();cam.style.display='none';camOn=false;gEl.textContent=idleText();log('camera off')}
+function restartCam(){if(restarting)return;restarting=true;stopStream();camOn=false;setTimeout(startCam,600)}
+function toggleCam(){if(camWanted)stopCam();else startCam()}
+setInterval(function(){
+  if(!camWanted||restarting)return;
+  var n=performance.now();
+  if(cam.currentTime!==lastT){lastT=cam.currentTime;lastAt=n}
+  else if(n-lastAt>8000){log('camera froze, restarting');restartCam();return}
+  if(n-camStart>300000){log('camera refresh');restartCam()}
+},3000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&camWanted)restartCam()});
 document.getElementById('camw').addEventListener('click',function(e){e.stopPropagation();toggleCam()});
 
 /* demo on tap */
@@ -202,7 +229,7 @@ document.body.addEventListener('click',function(){
     if(s==='listening')log('mic open');if(s==='thinking')log('parsing command')}
 });
 
-window.lumo={setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
+window.lumo={cam:function(on){if(on&&!camWanted)startCam();else if(!on&&camWanted)stopCam()},restartCam:function(){if(camWanted)restartCam();else startCam()},setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
   hand:function(lm){handLM=lm;handT=performance.now()},level:function(v){ext=v},clear:function(){ext=null}};
 })();
 </script>
