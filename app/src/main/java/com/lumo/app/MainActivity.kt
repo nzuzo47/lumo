@@ -71,6 +71,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val perms = ArrayList<String>()
         perms.add(Manifest.permission.RECORD_AUDIO)
         perms.add(Manifest.permission.CAMERA)
+        perms.add(Manifest.permission.READ_CALENDAR)
         if (Build.VERSION.SDK_INT >= 33) perms.add("android.permission.POST_NOTIFICATIONS")
         requestPermissions(perms.toTypedArray(), 1)
 
@@ -122,6 +123,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         began = true
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) js("lumo.cam(true)")
         val svc = Intent(this, KeepAlive::class.java)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
         step()
@@ -133,8 +135,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ") + "'"
 
     private fun log(s: String) {
-        for (part in s.chunked(34).take(4)) js("lumo.log(${q(part)})")
+        js("lumo.log(${q(s.take(140))})")
     }
+
+    private fun secs(ms: Long): String = String.format(Locale.US, "%.1f", ms / 1000.0)
 
     private fun nameOf(uri: Uri): String {
         var n = "Brain"
@@ -227,6 +231,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             log("ears ready")
             if (!startBrain()) return
             js("lumo.brain(${q(brainName())})")
+            try { Asr.hint = hands.hintText() } catch (ex: Exception) { }
+            if (Build.VERSION.SDK_INT >= 26) log("webview " + (WebView.getCurrentWebViewPackage()?.versionName ?: "unknown"))
+            main.postDelayed({ watchBattery() }, 60000)
             val e = Ears(
                 { on -> if (on) js("lumo.setState('listening')") else js("lumo.clear();lumo.setState('thinking')") },
                 { v -> js("lumo.level($v)") },
@@ -280,28 +287,36 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun greet() {
-        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val part = if (h < 12) "morning" else if (h < 18) "afternoon" else "evening"
-        val time = SimpleDateFormat("h:mm a", Locale.US).format(Date())
         val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
         val bat = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        val tips = listOf(
-            "Try asking me for a joke or a fun fact.",
-            "Say, take a note, and then what you want me to keep.",
-            "Say, brief me, for your time, battery and notes.",
-            "Ask me to set a timer, or say, remind me in ten minutes to stretch.",
-            "Say, let's chat, and I will keep talking with you.",
-            "Ask me a maths question, like, what is twelve times eight."
-        )
-        var tip = tips[((System.currentTimeMillis() / 86400000L) % tips.size).toInt()]
-        if (mem.factsText().isEmpty()) tip = "I do not know you yet. Tell me your name, or say, call me, and then a name."
         val noAccess = LumoAccess.inst == null
         openAccessAfter = noAccess
         accessNoted = !noAccess
-        var text = "Good $part, ${mem.title}. Lumo is online. It is $time and your battery is at $bat percent. $tip"
+        var text = Greeter.greeting(mem.title, bat, bm.isCharging, mem.noteCount(), mem.factCount() > 0)
         if (noAccess) text += " Phone control is off, so I will open the settings. Find Lumo in the list and switch it on."
         awakeUntil = System.currentTimeMillis() + 60000
         say(text)
+    }
+
+    private var warned20 = false
+    private var warned10 = false
+
+    private fun watchBattery() {
+        try {
+            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+            val bat = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (bm.isCharging || bat > 25) {
+                warned20 = false; warned10 = false
+            } else if (bat <= 10 && !warned10) {
+                warned10 = true; warned20 = true
+                say("${mem.title}, your battery is critically low, at $bat percent. Please plug me in.")
+            } else if (bat <= 20 && !warned20) {
+                warned20 = true
+                say("${mem.title}, your battery is at $bat percent. You may want to plug in soon.")
+            }
+        } catch (e: Exception) {
+        }
+        main.postDelayed({ watchBattery() }, 60000)
     }
 
     private fun helpText(): String =
@@ -324,6 +339,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun process(pcm: ByteArray) {
+        val t0 = System.currentTimeMillis()
         val raw = try {
             Asr.transcribe(pcm)
         } catch (ex: Exception) {
@@ -340,7 +356,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         awakeUntil = now + 60000
         if (chatUntil > now) chatUntil = now + 10 * 60000L
         if (cmd.isEmpty()) { say("Yes, ${mem.title}?"); return }
-        log("you: $cmd")
+        log("you: $cmd  [ears " + secs(System.currentTimeMillis() - t0) + "s]")
         val low = cmd.lowercase(Locale.US).replace('\u2019', '\'').trim('.', '!', '?', ' ')
 
         when {
@@ -414,16 +430,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (learned != null) { say(learned); return }
         val skill = skills.handle(cmd)
         if (skill != null) { say(skill); return }
+        val opening = Regex("^(open|launch|start|go to|switch to|take me to)\\b").containsMatchIn(low)
+        if (!opening) {
+            if (Regex("\\b(calendar|schedule|agenda|meetings?|appointments?|events?)\\b").containsMatchIn(low)) {
+                if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                    runOnUiThread { requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 2) }
+                    say("I need permission to read your calendar. Please allow it, then ask me again.")
+                } else {
+                    say(Cal(this).query(low, mem.title))
+                }
+                return
+            }
+            val honest = Honest.reply(low, mem.title)
+            if (honest != null) { say(honest); return }
+        }
         val local = hands.handle(cmd)
         if (local != null) { say(local); return }
 
         brainBusy = true
         js("lumo.setState('thinking')")
         var started = false
+        val tBrain = System.currentTimeMillis()
         val reply = try {
             brain.ask(cmd,
                 { s ->
-                    if (!started) { started = true; js("lumo.setState('speaking')") }
+                    if (!started) {
+                        started = true
+                        js("lumo.setState('speaking')")
+                        log("brain first words " + secs(System.currentTimeMillis() - tBrain) + "s")
+                    }
                     speak(s)
                 },
                 { t -> js("lumo.caption(${q(t)})") })

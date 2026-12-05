@@ -22,7 +22,7 @@ body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:"Bah
 #g{color:var(--hi);font-size:13px}
 #leg{font-size:10.5px;margin-top:3px}
 #log{font-size:11.5px;min-height:5.2em}
-#log div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#log div{white-space:normal;overflow-wrap:anywhere}
 #log div:last-child{color:var(--ink)}
 #swap{pointer-events:auto;margin-top:5px;background:none;border:1px solid var(--hi);color:var(--hi);border-radius:14px;padding:3px 12px;font-size:12px;font-family:inherit}
 .h{color:var(--hi);margin-bottom:2px;font-size:13px}
@@ -182,7 +182,7 @@ function say(text,cps){
     if(n>=text.length){clearInterval(typer);back=setTimeout(function(){setState('idle')},900)}},1000/cps);
 }
 var logs=[];
-function log(text){logs.push(text);if(logs.length>4)logs.shift();logEl.innerHTML='';
+function log(text){logs.push(text);if(logs.length>5)logs.shift();logEl.innerHTML='';
   logs.forEach(function(l){var d=document.createElement('div');d.textContent='> '+l;logEl.appendChild(d)})}
 function gesture(name){gEl.textContent='Hand: '+name;gT=performance.now()}
 function pad(n){return n<10?'0'+n:''+n}

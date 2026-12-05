@@ -14,10 +14,34 @@ import java.util.Locale
 
 class Hands(private val ctx: Context) {
 
+    private fun norm(s: String): String = s.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+
+    private fun launchables() =
+        ctx.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+
+    /** Short list of app names, given to the listening engine so it recognises them. */
+    fun hintText(): String {
+        val pm = ctx.packageManager
+        val names = launchables().map { it.loadLabel(pm).toString() }
+            .filter { it.length in 3..14 }.distinct().sorted()
+        val sb = StringBuilder()
+        for (n in names) {
+            if (sb.length + n.length > 170) break
+            if (sb.isNotEmpty()) sb.append(", ")
+            sb.append(n)
+        }
+        return sb.toString()
+    }
+
     fun handle(text: String): String? {
         val s = text.lowercase(Locale.US).replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
-        val m = Regex("^(open|launch|start) (.+)$").find(s)
-        if (m != null) return openApp(m.groupValues[2])
+        val m = Regex("^(open|launch|start|go to|switch to|take me to)(?: the)? (.+)$").find(s)
+        if (m != null) {
+            val target = m.groupValues[2]
+            if (target == "home" || target == "home screen") return global(AccessibilityService.GLOBAL_ACTION_HOME, "Going home.")
+            if (target == "back") return global(AccessibilityService.GLOBAL_ACTION_BACK, "Going back.")
+            return openApp(target)
+        }
         return when {
             s == "go home" || s == "home" || s == "home screen" ->
                 global(AccessibilityService.GLOBAL_ACTION_HOME, "Going home.")
@@ -90,21 +114,50 @@ class Hands(private val ctx: Context) {
         "I could not use the flashlight."
     }
 
+    private fun dist(a: String, b: String): Int {
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]
+            d[0] = i
+            for (j in 1..b.length) {
+                val tmp = d[j]
+                d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + (if (a[i - 1] == b[j - 1]) 0 else 1))
+                prev = tmp
+            }
+        }
+        return d[b.length]
+    }
+
     private fun openApp(name: String): String {
         val pm = ctx.packageManager
-        val list = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-        val t = name.trim()
-        var best: Pair<String, String>? = null
-        for (ri in list) {
+        val t = norm(name)
+        if (t.isEmpty()) return "Which app should I open?"
+        var bestLabel: String? = null
+        var bestPkg: String? = null
+        var bestScore = Int.MAX_VALUE
+        for (ri in launchables()) {
             val label = ri.loadLabel(pm).toString()
-            val l = label.lowercase(Locale.US).replace(Regex("[^a-z0-9 ]"), "")
-            val ok = l == t || l.contains(t) || (l.length > 2 && t.contains(l))
-            if (ok && (best == null || l == t)) best = Pair(label, ri.activityInfo.packageName)
+            val l = norm(label)
+            if (l.isEmpty()) continue
+            val score = when {
+                l == t -> 0
+                l.contains(t) -> 1 + (l.length - t.length)
+                t.length > 3 && l.length > 2 && t.contains(l) -> 2 + (t.length - l.length)
+                else -> {
+                    val d = dist(l, t)
+                    if (d <= maxOf(1, t.length / 4)) 100 + d else Int.MAX_VALUE
+                }
+            }
+            if (score < bestScore) {
+                bestScore = score
+                bestLabel = label
+                bestPkg = ri.activityInfo.packageName
+            }
         }
-        val b = best ?: return "I could not find an app called $name."
-        val i = pm.getLaunchIntentForPackage(b.second) ?: return "I could not open ${b.first}."
+        val pkg = bestPkg ?: return "I could not find an app called $name."
+        val i = pm.getLaunchIntentForPackage(pkg) ?: return "I could not open $bestLabel."
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(i)
-        return "Opening ${b.first}."
+        return "Opening $bestLabel."
     }
 }

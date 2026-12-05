@@ -12,12 +12,13 @@ class Brain(private val mem: Memory) {
 
     private fun system(): String {
         val facts = mem.factsText()
-        return "You are Lumo, a warm, witty and natural voice assistant living on the user's phone, like a friendly personal butler. " +
-            "Address the user as \"" + mem.title + "\". You run fully offline. " +
-            "Talk like a real person: one to three short sentences, and often end with a brief friendly follow-up question to keep the conversation going. " +
-            "Never use lists, markdown or emojis. If you do not know something, say so briefly instead of guessing. " +
-            "You can open apps, control the phone, tell the time and remember things the user tells you. " +
-            "What you know about the user: " + (if (facts.isEmpty()) "nothing yet." else facts + ".")
+        return "You are Lumo, a friendly male voice assistant living on the user's phone. You are a he. " +
+            "Address the user as \"" + mem.title + "\". Talk naturally, in one to three short sentences. " +
+            "Never use lists, markdown or emojis. " +
+            "IMPORTANT: you cannot see the user's calendar, schedule, messages, contacts, location or the internet. " +
+            "Never invent appointments, meetings, messages, people, events or facts about the user's life. " +
+            "Never say you checked, looked up or saw anything. If you are not sure, say so briefly. " +
+            "The only things you know about the user are these: " + (if (facts.isEmpty()) "nothing yet." else facts + ".")
     }
 
     private fun sentenceEnd(s: StringBuilder): Int {
@@ -35,7 +36,7 @@ class Brain(private val mem: Memory) {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, h:mm a", Locale.US).format(Date())
         msgs.put(JSONObject().put("role", "user").put("content", user + "\n[It is now " + now + ".]"))
         val body = JSONObject().put("messages", msgs).put("stream", true)
-            .put("max_tokens", 90).put("temperature", 0.8)
+            .put("max_tokens", 80).put("temperature", 0.6)
 
         val c = URL("http://127.0.0.1:8080/v1/chat/completions").openConnection() as HttpURLConnection
         c.requestMethod = "POST"

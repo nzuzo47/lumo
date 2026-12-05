@@ -7,6 +7,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object Asr {
+    @Volatile var hint = ""
+
     private fun wav(pcm: ByteArray): ByteArray {
         val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         h.put("RIFF".toByteArray()); h.putInt(36 + pcm.size); h.put("WAVE".toByteArray())
@@ -27,6 +29,8 @@ object Asr {
         c.connectTimeout = 5000
         c.readTimeout = 180000
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$b")
+        val prompt = "Lumo is a voice assistant. " + (if (hint.isEmpty()) "" else "Apps: $hint. ") +
+            "Commands: open, go to, go home, what time is it, let's chat, remember that."
         val o = c.outputStream
         o.write(("--" + b + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n").toByteArray())
         o.write(wav(pcm))
@@ -35,7 +39,7 @@ object Asr {
         o.write(field(b, "temperature", "0.0"))
         o.write(field(b, "temperature_inc", "0.0"))
         o.write(field(b, "language", "en"))
-        o.write(field(b, "prompt", "Lumo is a voice assistant. Commands: open YouTube, go home, what time is it, let's chat, remember that, tell me a joke."))
+        o.write(field(b, "prompt", prompt))
         o.write(("--" + b + "--\r\n").toByteArray())
         o.close()
         val txt = c.inputStream.bufferedReader().readText()
