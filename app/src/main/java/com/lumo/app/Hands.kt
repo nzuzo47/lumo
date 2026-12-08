@@ -114,6 +114,8 @@ class Hands(private val ctx: Context) {
         "I could not use the flashlight."
     }
 
+    private fun skel(s: String): String = s.replace(Regex("[aeiou]"), "")
+
     private fun dist(a: String, b: String): Int {
         val d = IntArray(b.length + 1) { it }
         for (i in 1..a.length) {
@@ -143,9 +145,13 @@ class Hands(private val ctx: Context) {
                 l == t -> 0
                 l.contains(t) -> 1 + (l.length - t.length)
                 t.length > 3 && l.length > 2 && t.contains(l) -> 2 + (t.length - l.length)
+                t.length >= 4 && l.length >= 4 && l.startsWith(t.take(4)) -> 50 + Math.abs(l.length - t.length)
                 else -> {
                     val d = dist(l, t)
-                    if (d <= maxOf(1, t.length / 4)) 100 + d else Int.MAX_VALUE
+                    val sk = dist(skel(l), skel(t))
+                    if (d <= maxOf(1, t.length / 4)) 100 + d
+                    else if (skel(t).length >= 3 && sk <= 1) 150 + sk
+                    else Int.MAX_VALUE
                 }
             }
             if (score < bestScore) {
@@ -157,7 +163,7 @@ class Hands(private val ctx: Context) {
         val pkg = bestPkg ?: return "I could not find an app called $name."
         val i = pm.getLaunchIntentForPackage(pkg) ?: return "I could not open $bestLabel."
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(i)
+        (LumoAccess.inst ?: ctx).startActivity(i)
         return "Opening $bestLabel."
     }
 }

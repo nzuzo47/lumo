@@ -89,6 +89,16 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
         }.start()
     }
 
+    fun alive(name: String): Boolean {
+        val p = named[name] ?: return false
+        return try {
+            p.exitValue()
+            false
+        } catch (e: IllegalThreadStateException) {
+            true
+        }
+    }
+
     fun stop(name: String) {
         killStale(name)
         named.remove(name)?.destroy()

@@ -192,19 +192,19 @@ tick();setInterval(tick,5000);
 try{navigator.getBattery().then(function(b){function u(){document.getElementById('bat').textContent=Math.round(b.level*100)+'%'}u();b.addEventListener('levelchange',u)})}catch(e){}
 
 /* live camera (self-healing) */
-var cam=document.getElementById('cam'),camOn=false,stream=null,camWanted=false,lastT=-1,lastAt=0,camStart=0,restarting=false;
+var camTry=0,cam=document.getElementById('cam'),camOn=false,stream=null,camWanted=false,lastT=-1,lastAt=0,camStart=0,restarting=false;
 function idleText(){return camOn?'Hand: none':'Camera off \u00b7 tap to start'}
 function stopStream(){try{if(stream)stream.getTracks().forEach(function(t){t.onended=null;t.stop()})}catch(e){}stream=null;cam.srcObject=null}
 function startCam(){
   camWanted=true;
   try{
     navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:320,height:240},audio:false}).then(function(s){
-      stopStream();stream=s;cam.srcObject=s;cam.style.display='block';camOn=true;restarting=false;
+      stopStream();stream=s;cam.srcObject=s;cam.style.display='block';camOn=true;restarting=false;camTry=0;
       lastT=-1;lastAt=performance.now();camStart=performance.now();gEl.textContent=idleText();
       var p=cam.play();if(p&&p.catch)p.catch(function(){});
       s.getVideoTracks().forEach(function(t){t.onended=function(){log('camera lost');restartCam()}});
       log('camera on');
-    }).catch(function(){restarting=false;log('camera blocked')});
+    }).catch(function(){restarting=false;camTry++;if(camTry<4&&camWanted){log('camera busy, retrying');setTimeout(startCam,1500)}else{log('camera blocked')}});
   }catch(e){restarting=false;log('camera unavailable')}
 }
 function stopCam(){camWanted=false;stopStream();cam.style.display='none';camOn=false;gEl.textContent=idleText();log('camera off')}
@@ -232,7 +232,7 @@ document.body.addEventListener('click',function(){
     if(s==='listening')log('mic open');if(s==='thinking')log('parsing command')}
 });
 
-window.lumo={brain:function(n){document.getElementById('brainname').textContent=n},cam:function(on){if(on&&!camWanted)startCam();else if(!on&&camWanted)stopCam()},restartCam:function(){if(camWanted)restartCam();else startCam()},setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
+window.lumo={wake:function(){},brain:function(n){document.getElementById('brainname').textContent=n},cam:function(on){if(on&&!camWanted)startCam();else if(!on&&camWanted)stopCam()},restartCam:function(){if(camWanted)restartCam();else startCam()},setState:setState,say:say,log:log,gesture:gesture,caption:function(t){clearInterval(typer);clearTimeout(back);cap.textContent=t},
   hand:function(lm){handLM=lm;handT=performance.now()},level:function(v){ext=v},clear:function(){ext=null}};
 })();
 </script>

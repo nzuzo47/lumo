@@ -39,6 +39,7 @@ object Asr {
         o.write(field(b, "temperature", "0.0"))
         o.write(field(b, "temperature_inc", "0.0"))
         o.write(field(b, "language", "en"))
+        o.write(field(b, "no_timestamps", "true"))
         o.write(field(b, "prompt", prompt))
         o.write(("--" + b + "--\r\n").toByteArray())
         o.close()

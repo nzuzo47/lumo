@@ -46,7 +46,7 @@ class Skills(private val ctx: Context, private val mem: Memory) {
 
     private fun launch(i: Intent): Boolean = try {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(i)
+        (LumoAccess.inst ?: ctx).startActivity(i)
         true
     } catch (e: Exception) {
         false
