@@ -13,6 +13,38 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
     val whisperModel = File(ctx.filesDir, "whisper.bin")
     private val named = HashMap<String, Process>()
     private val tails = HashMap<String, MutableList<String>>()
+    private val pinOff = HashSet<String>()
+
+    /** Hex mask of the fastest CPU cores (here cpu4 to cpu7 gives f0), or null if all cores are equal or unreadable. */
+    val bigMask: String? by lazy { computeBigMask() }
+
+    /** How many threads the engines should use: one per fast core. */
+    val threads: Int by lazy { bigMask?.let { Integer.bitCount(Integer.parseInt(it, 16)) } ?: 4 }
+
+    private fun computeBigMask(): String? {
+        try {
+            val f = IntArray(16)
+            var n = 0
+            while (n < 16) {
+                val p = File("/sys/devices/system/cpu/cpu$n/cpufreq/cpuinfo_max_freq")
+                if (!p.exists()) break
+                f[n] = p.readText().trim().toInt()
+                n++
+            }
+            if (n < 4) return null
+            var mx = 0
+            for (i in 0 until n) if (f[i] > mx) mx = f[i]
+            var mask = 0
+            var big = 0
+            for (i in 0 until n) if (f[i] == mx) { mask = mask or (1 shl i); big++ }
+            if (big == n) return null
+            return Integer.toHexString(mask)
+        } catch (e: Exception) {
+            return null
+        }
+    }
+
+    fun disablePin(name: String) { pinOff.add(name) }
 
     /** Rejects the wrong file being picked in a slot. */
     fun valid(f: File, llama: Boolean): Boolean {
@@ -72,7 +104,9 @@ class Engines(private val ctx: Context, private val log: (String) -> Unit) {
         Thread.sleep(400)
         val pidFile = File(ctx.filesDir, "$name.pid")
         val sb = StringBuilder()
-        sb.append("echo \$\$ > '").append(pidFile.path).append("'; exec '").append(lib).append("/").append(exe).append("'")
+        val pin = if (bigMask != null && !pinOff.contains(name) && File("/system/bin/taskset").exists())
+            "/system/bin/taskset " + bigMask + " " else ""
+        sb.append("echo \$\$ > '").append(pidFile.path).append("'; exec ").append(pin).append("'").append(lib).append("/").append(exe).append("'")
         for (a in args) sb.append(" '").append(a).append("'")
         val p = ProcessBuilder("/system/bin/sh", "-c", sb.toString()).redirectErrorStream(true).start()
         named[name] = p

@@ -143,30 +143,53 @@ class MainActivity : Activity() {
         val uri = data?.data
         if (requestCode == pickSwap) {
             if (resultCode != RESULT_OK || uri == null) return
-            Hud.js("lumo.caption('Copying the new brain...')")
+            Hud.js("lumo.caption('Copying the new model...')")
             worker.execute {
-                val fresh = File(filesDir, "llama.new")
+                val tmp = File(filesDir, "swap.tmp")
                 try {
-                    files.copy(uri, fresh)
+                    files.copy(uri, tmp)
                 } catch (e: Exception) {
-                    fresh.delete()
+                    tmp.delete()
                     Hud.js("lumo.log('copy failed')")
                     return@execute
                 }
-                if (!files.valid(fresh, true)) {
-                    fresh.delete()
-                    Hud.js("lumo.caption('That is not a brain file. Pick a .gguf file.')")
-                    return@execute
-                }
-                val name = nameOf(uri)
+                val head = ByteArray(4)
+                try { tmp.inputStream().use { it.read(head) } } catch (e: Exception) { }
                 val svc = LumoService.inst
-                if (svc != null) {
-                    svc.swapBrain(name)
+                if (String(head) == "GGUF") {
+                    val fresh = File(filesDir, "llama.new")
+                    fresh.delete()
+                    tmp.renameTo(fresh)
+                    if (!files.valid(fresh, true)) {
+                        fresh.delete()
+                        Hud.js("lumo.caption('That brain file looks too small or broken.')")
+                        return@execute
+                    }
+                    val name = nameOf(uri)
+                    if (svc != null) {
+                        svc.swapBrain(name)
+                    } else {
+                        files.llamaModel.delete()
+                        fresh.renameTo(files.llamaModel)
+                        prefs.edit().putString("brain", name).apply()
+                        runOnUiThread { step() }
+                    }
                 } else {
-                    files.llamaModel.delete()
-                    fresh.renameTo(files.llamaModel)
-                    prefs.edit().putString("brain", name).apply()
-                    runOnUiThread { step() }
+                    val fresh = File(filesDir, "whisper.new")
+                    fresh.delete()
+                    tmp.renameTo(fresh)
+                    if (!files.valid(fresh, false)) {
+                        fresh.delete()
+                        Hud.js("lumo.caption('That is not a brain (.gguf) or a listening file (.bin).')")
+                        return@execute
+                    }
+                    if (svc != null) {
+                        svc.swapEars()
+                    } else {
+                        files.whisperModel.delete()
+                        fresh.renameTo(files.whisperModel)
+                        runOnUiThread { step() }
+                    }
                 }
             }
             return
@@ -203,7 +226,7 @@ class MainActivity : Activity() {
         fun changeBrain() {
             runOnUiThread {
                 if (LumoService.inst == null) Hud.js("lumo.log('wait until Lumo is online')")
-                else pick(pickSwap, "Choose the new brain file, a .gguf file")
+                else pick(pickSwap, "Choose a model file: a .gguf brain or a .bin listening file")
             }
         }
     }

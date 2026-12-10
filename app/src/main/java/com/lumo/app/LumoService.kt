@@ -115,34 +115,45 @@ class LumoService : Service(), TextToSpeech.OnInitListener {
 
     /* ---------- start ears and brain ---------- */
     private fun startEars(): Boolean {
-        val base = arrayOf("-m", eng.whisperModel.path, "--host", "127.0.0.1", "--port", "8081", "-t", "4")
-        eng.start("whisper", "libwhisper_server.so", *base, "-ac", "512")
-        var ok = false
-        val end = System.currentTimeMillis() + 25000
-        while (System.currentTimeMillis() < end) {
-            if (eng.up("http://127.0.0.1:8081/")) { ok = true; break }
-            if (!eng.alive("whisper")) break
-            Thread.sleep(700)
+        val base = arrayOf("-m", eng.whisperModel.path, "--host", "127.0.0.1", "--port", "8081", "-t", eng.threads.toString())
+        val modes = listOf(Pair(true, true), Pair(true, false), Pair(false, false))
+        for ((pinOn, fast) in modes) {
+            if (!pinOn) eng.disablePin("whisper")
+            if (fast) eng.start("whisper", "libwhisper_server.so", *base, "-ac", "512")
+            else eng.start("whisper", "libwhisper_server.so", *base)
+            val end = System.currentTimeMillis() + (if (fast) 25000L else 90000L)
+            while (System.currentTimeMillis() < end) {
+                if (eng.up("http://127.0.0.1:8081/")) return true
+                if (!eng.alive("whisper")) break
+                Thread.sleep(700)
+            }
+            log("ears retry")
         }
-        if (!ok) {
-            log("fast ears unavailable, using normal")
-            eng.start("whisper", "libwhisper_server.so", *base)
-            ok = eng.waitReady("http://127.0.0.1:8081/", 90000)
-            if (!ok) log("ears failed: " + eng.tail("whisper"))
-        }
-        return ok
+        log("ears failed: " + eng.tail("whisper"))
+        return false
     }
 
     private fun startBrain(): Boolean {
         log("starting brain")
-        eng.start("llama", "libllama_server.so", "-m", eng.llamaModel.path,
-            "--host", "127.0.0.1", "--port", "8080", "-c", "1024", "-t", "4")
-        if (!eng.waitReady("http://127.0.0.1:8080/health", 300000)) {
-            log("brain failed: " + eng.tail("llama"))
-            return false
+        for (attempt in 0..1) {
+            eng.start("llama", "libllama_server.so", "-m", eng.llamaModel.path,
+                "--host", "127.0.0.1", "--port", "8080", "-c", "1024", "-t", eng.threads.toString())
+            val end = System.currentTimeMillis() + 300000
+            while (System.currentTimeMillis() < end) {
+                if (eng.up("http://127.0.0.1:8080/health")) {
+                    log("brain ready")
+                    return true
+                }
+                if (!eng.alive("llama")) break
+                Thread.sleep(1000)
+            }
+            if (attempt == 0) {
+                log("brain retry")
+                eng.disablePin("llama")
+            }
         }
-        log("brain ready")
-        return true
+        log("brain failed: " + eng.tail("llama"))
+        return false
     }
 
     private fun boot() {
@@ -153,6 +164,7 @@ class LumoService : Service(), TextToSpeech.OnInitListener {
                 return
             }
             Hud.js("lumo.setState('thinking');lumo.caption('Starting Lumo...')")
+            log(if (eng.bigMask != null) "cores: fast only (" + eng.bigMask + ")" else "cores: not pinned")
             log("starting ears")
             if (!startEars()) { booted = false; return }
             log("ears ready")
@@ -228,6 +240,35 @@ class LumoService : Service(), TextToSpeech.OnInitListener {
                 swapping = false
                 if (ok) say("The new brain would not load, so I went back to the old one.")
                 else { log("old brain failed too"); resume() }
+            }
+        }
+    }
+
+    /** Swap the listening model (file already copied by the app screen), with automatic roll back. */
+    fun swapEars() {
+        worker.execute {
+            swapping = true
+            ears?.paused = true
+            Hud.js("lumo.setState('thinking');lumo.caption('Loading the new listening model...')")
+            val fresh = File(filesDir, "whisper.new")
+            val old = File(filesDir, "whisper.old")
+            if (!fresh.exists()) { swapping = false; resume(); return@execute }
+            eng.stop("whisper")
+            old.delete()
+            eng.whisperModel.renameTo(old)
+            fresh.renameTo(eng.whisperModel)
+            if (startEars()) {
+                old.delete()
+                swapping = false
+                say("My hearing has been updated, ${mem.title}.")
+            } else {
+                eng.stop("whisper")
+                eng.whisperModel.delete()
+                old.renameTo(eng.whisperModel)
+                val ok = startEars()
+                swapping = false
+                if (ok) say("The new listening model would not load, so I went back to the old one.")
+                else { log("old ears failed too"); resume() }
             }
         }
     }
